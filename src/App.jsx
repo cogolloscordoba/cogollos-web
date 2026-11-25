@@ -208,6 +208,7 @@ function ZonaSocios({ socio, onLogout }) {
   const [metodo, setMetodo] = useState("transferencia");
   const [modalidad, setModalidad] = useState("delivery");
   const [enviando, setEnviando] = useState(false);
+  const [errorPedido, setErrorPedido] = useState("");
   const [pedidos, setPedidos] = useState([]);
 
   useEffect(() => {
@@ -219,66 +220,80 @@ function ZonaSocios({ socio, onLogout }) {
     }).then(data => setPedidos(Array.isArray(data) ? data : []));
   }, [socio.id]);
 
+  const LIMITE_GRAMOS = 40;
+
   const totalUnidades = Object.values(cantidades).reduce((s, v) => s + v, 0);
   const totalPrecio = Object.entries(cantidades).reduce((s, [id, cant]) => {
     const p = productos.find(p => p.id === id);
     return s + (p ? Number(p.precio) * cant : 0);
   }, 0);
+  const totalGramos = Object.entries(cantidades).reduce((s, [id, cant]) => {
+    const p = productos.find(p => p.id === id);
+    const gpU = p?.unidad === 'ml' ? 0 : Number(p?.gramos_por_unidad || 5);
+    return s + gpU * cant;
+  }, 0);
+  const gramosDisponibles = LIMITE_GRAMOS - totalGramos;
+  const superaLimite = totalGramos > LIMITE_GRAMOS;
 
   const confirmarRetiro = async () => {
     if (!totalUnidades) return;
     setEnviando(true);
+    setErrorPedido("");
     const items = Object.entries(cantidades).filter(([,c]) => c > 0);
 
-    // Crear un único ticket para todo el pedido
-    const ticketId = Date.now().toString() + Math.random().toString(36).slice(2);
-    const resumenItems = items.map(([pid, cant]) => {
-      const prod = productos.find(p => p.id === pid);
-      return `${prod?.nombre} x${cant}`;
-    }).join(", ");
+    try {
+      // Crear un único ticket para todo el pedido
+      const ticketId = Date.now().toString() + Math.random().toString(36).slice(2);
+      const resumenItems = items.map(([pid, cant]) => {
+        const prod = productos.find(p => p.id === pid);
+        return `${prod?.nombre} x${cant}`;
+      }).join(", ");
 
-    await sb("tickets", {
-      method: "POST",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        id: ticketId,
-        tipo: "retiro",
-        prioridad: "media",
-        resumen: `${modalidad === "delivery" ? "Delivery" : "Retiro"} ${turno}: ${resumenItems}`,
-        socio_id: socio.id,
-        telefono: socio.telefono,
-        estado: "abierto",
-      }),
-    });
-
-    // Crear un pedido por producto, todos vinculados al mismo ticket
-    for (const [producto_id, cantidad] of items) {
-      const prod = productos.find(p => p.id === producto_id);
-      await sb("pedidos", {
+      await sb("tickets", {
         method: "POST",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify({
+          id: ticketId,
+          tipo: "retiro",
+          prioridad: "media",
+          resumen: `${modalidad === "delivery" ? "Delivery" : "Retiro"} ${turno}: ${resumenItems}`,
           socio_id: socio.id,
-          producto_id,
-          cantidad,
-          precio_unitario: Number(prod?.precio || 0),
-          metodo_pago: metodo,
-          turno_delivery: turno,
-          modalidad: modalidad,
-          estado: "pendiente",
-          ticket_id: ticketId,
+          telefono: socio.telefono,
+          estado: "abierto",
         }),
       });
-    }
 
-    setCantidades({});
-    setPedidoEnviado(true);
+      // Crear un pedido por producto, todos vinculados al mismo ticket
+      for (const [producto_id, cantidad] of items) {
+        const prod = productos.find(p => p.id === producto_id);
+        await sb("pedidos", {
+          method: "POST",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            socio_id: socio.id,
+            producto_id,
+            cantidad,
+            precio_unitario: Number(prod?.precio || 0),
+            metodo_pago: metodo,
+            turno_delivery: turno,
+            modalidad: modalidad,
+            estado: "pendiente",
+            ticket_id: ticketId,
+          }),
+        });
+      }
+
+      setCantidades({});
+      setPedidoEnviado(true);
+      sb("rpc/pedidos_de_socio", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ p_socio_id: socio.id }),
+      }).then(data => setPedidos(Array.isArray(data) ? data : []));
+    } catch (e) {
+      setErrorPedido("No pudimos procesar tu pedido. Puede que el stock se haya agotado. Actualizá la página e intentá de nuevo.");
+    }
     setEnviando(false);
-    sb("rpc/pedidos_de_socio", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({ p_socio_id: socio.id }),
-    }).then(data => setPedidos(Array.isArray(data) ? data : []));
   };
 
   const estadoColor = { pendiente: ["#FAEEDA","#633806"], preparando: ["#EEEDFE","#3C3489"], en_camino: ["#E6F1FB","#0C447C"], entregado: ["#EAF3DE","#27500A"], cancelado: ["#FCEBEB","#A32D2D"] };
@@ -332,7 +347,13 @@ function ZonaSocios({ socio, onLogout }) {
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                         <button onClick={() => setCantidades(c => ({ ...c, [p.id]: Math.max(0, (c[p.id]||0)-1) }))} style={{ width: 32, height: 32, borderRadius: "50%", border: `1.5px solid ${info.color}`, background: "transparent", cursor: "pointer", fontSize: 18, color: info.color, display: "flex", alignItems: "center", justifyContent: "center" }}>−</button>
                         <span style={{ fontSize: 16, fontWeight: 700, color: C.text, minWidth: 20, textAlign: "center" }}>{cant}</span>
-                        <button onClick={() => setCantidades(c => ({ ...c, [p.id]: (c[p.id]||0)+1 }))} style={{ width: 32, height: 32, borderRadius: "50%", border: "none", background: info.color, cursor: "pointer", fontSize: 18, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>+</button>
+                        {(() => {
+                          const gpU = p.unidad === 'ml' ? 0 : Number(p.gramos_por_unidad || 5);
+                          const agregarSupera = gpU > 0 && (totalGramos + gpU) > LIMITE_GRAMOS;
+                          const maxStock = (cantidades[p.id]||0) >= p.stock;
+                          const bloqueado = maxStock || agregarSupera;
+                          return <button onClick={() => setCantidades(c => ({ ...c, [p.id]: Math.min(p.stock, (c[p.id]||0)+1) }))} disabled={bloqueado} style={{ width: 32, height: 32, borderRadius: "50%", border: "none", background: bloqueado ? C.border : info.color, cursor: bloqueado ? "not-allowed" : "pointer", fontSize: 18, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>+</button>;
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -340,9 +361,20 @@ function ZonaSocios({ socio, onLogout }) {
               })}
             </div>
 
+            <div style={{ background: "#FFF8E1", border: "1px solid #FFD54F", borderRadius: 10, padding: "12px 16px", marginBottom: 20, fontSize: 13, color: "#7A5900", display: "flex", alignItems: "flex-start", gap: 10 }}>
+              <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
+              <span>Por normativa, el delivery tiene un límite de <strong>40g por persona por día de entrega</strong>. Si necesitás más, coordinamos una segunda entrega la semana siguiente.</span>
+            </div>
+
             {totalUnidades > 0 && !pedidoEnviado && (
-              <div style={{ background: C.white, border: `1.5px solid ${C.border}`, borderRadius: 14, padding: "24px 28px" }}>
-                <h3 style={{ fontSize: 16, fontWeight: 700, color: C.text, marginBottom: 16 }}>Confirmar retiro</h3>
+              <div style={{ background: C.white, border: `1.5px solid ${superaLimite ? "#FECACA" : C.border}`, borderRadius: 14, padding: "24px 28px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                  <h3 style={{ fontSize: 16, fontWeight: 700, color: C.text }}>Confirmar retiro</h3>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: totalGramos > 32 ? (superaLimite ? "#991B1B" : "#7A5900") : C.muted, background: totalGramos > 32 ? (superaLimite ? "#FEF2F2" : "#FFF8E1") : C.pale, borderRadius: 20, padding: "4px 12px" }}>
+                    {totalGramos}g / {LIMITE_GRAMOS}g
+                  </span>
+                </div>
+                {superaLimite && <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "10px 14px", color: "#991B1B", fontSize: 13, marginBottom: 16 }}>Superás el límite de 40g por entrega. Reducí la cantidad para continuar.</div>}
                 <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
                   <div>
                     <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.06em" }}>Modalidad</label>
@@ -372,7 +404,10 @@ function ZonaSocios({ socio, onLogout }) {
                     <div style={{ fontSize: 13, color: C.muted, marginBottom: 2 }}>{totalUnidades} unidad{totalUnidades > 1 ? "es" : ""} · {modalidad === "retiro" ? "Retiro en sede" : "Delivery"} {turno}</div>
                     <div style={{ fontSize: 20, fontWeight: 700, color: C.dark }}>${totalPrecio.toLocaleString("es-AR")}</div>
                   </div>
-                  <button onClick={confirmarRetiro} disabled={enviando} style={{ ...btnGreen, padding: "12px 28px" }}>{enviando ? "Enviando..." : "Confirmar retiro"}</button>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
+                    {errorPedido && <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "10px 14px", color: "#991B1B", fontSize: 13, maxWidth: 320, textAlign: "right" }}>{errorPedido}</div>}
+                    <button onClick={confirmarRetiro} disabled={enviando || superaLimite} style={{ ...btnGreen, padding: "12px 28px", opacity: (enviando || superaLimite) ? 0.5 : 1, cursor: (enviando || superaLimite) ? "not-allowed" : "pointer" }}>{enviando ? "Enviando..." : "Confirmar retiro"}</button>
+                  </div>
                 </div>
               </div>
             )}
