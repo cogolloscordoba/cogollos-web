@@ -232,7 +232,6 @@ function ZonaSocios({ socio, onLogout }) {
     const gpU = p?.unidad === 'ml' ? 0 : Number(p?.gramos_por_unidad || 5);
     return s + gpU * cant;
   }, 0);
-  const gramosDisponibles = LIMITE_GRAMOS - totalGramos;
   const superaLimite = totalGramos > LIMITE_GRAMOS;
 
   const confirmarRetiro = async () => {
