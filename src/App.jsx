@@ -3,6 +3,11 @@ import Dashboard from "./Dashboard";
 import Delivery from "./Delivery";
 
 // ─── Supabase ────────────────────────────────────────────────────────
+// Clave para leer el catálogo público (no es secreta "fuerte": vive en el bundle
+// de la app, igual que cualquier config de cliente. Su único fin es que el catálogo
+// no sea una URL abierta que cualquiera escriba a mano; requiere mirar el código).
+const CATALOGO_CLAVE = "KWm4shM0gI5QQLujjB1-V3HeAjtKs2muFu5tJflKXxU";
+
 // ─── API proxy — nunca expone la key de Supabase ────────────────────
 const sb = async (path, opts = {}) => {
   const token = sessionStorage.getItem("cogo_admin_token");
@@ -225,7 +230,11 @@ function ZonaSocios({ socio, onLogout }) {
   useEffect(() => { cargarCupo(turno); }, [socio.id, turno]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    sb("productos?select=*&activo=eq.true&stock=gt.0&order=nombre").then(data => setProductos(Array.isArray(data) ? data : []));
+    sb("rpc/catalogo_publico", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ p_clave: CATALOGO_CLAVE }),
+    }).then(data => setProductos(Array.isArray(data) ? data : []));
     sb("rpc/pedidos_de_socio", {
       method: "POST",
       headers: { Prefer: "return=representation" },
