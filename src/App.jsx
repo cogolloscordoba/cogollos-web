@@ -210,6 +210,19 @@ function ZonaSocios({ socio, onLogout }) {
   const [enviando, setEnviando] = useState(false);
   const [errorPedido, setErrorPedido] = useState("");
   const [pedidos, setPedidos] = useState([]);
+  const [cupo, setCupo] = useState({ fecha: null, usados: 0, limite: 40 });
+
+  const cargarCupo = (t) => sb("rpc/cupo_entrega", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ p_socio_id: socio.id, p_turno: t }),
+  }).then(data => {
+    const c = { fecha: data?.fecha || null, usados: Number(data?.usados || 0), limite: Number(data?.limite || 40) };
+    setCupo(c);
+    return c;
+  }).catch(() => null);
+
+  useEffect(() => { cargarCupo(turno); }, [socio.id, turno]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     sb("productos?select=*&activo=eq.true&stock=gt.0&order=nombre").then(data => setProductos(Array.isArray(data) ? data : []));
@@ -220,7 +233,11 @@ function ZonaSocios({ socio, onLogout }) {
     }).then(data => setPedidos(Array.isArray(data) ? data : []));
   }, [socio.id]);
 
-  const LIMITE_GRAMOS = 40;
+  const LIMITE_GRAMOS = cupo.limite;
+  const gramosRestantes = Math.max(0, LIMITE_GRAMOS - cupo.usados);
+  const fechaEntregaTxt = cupo.fecha
+    ? new Date(cupo.fecha + "T12:00:00").toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "numeric" })
+    : turno;
 
   const totalUnidades = Object.values(cantidades).reduce((s, v) => s + v, 0);
   const totalPrecio = Object.entries(cantidades).reduce((s, [id, cant]) => {
@@ -232,7 +249,7 @@ function ZonaSocios({ socio, onLogout }) {
     const gpU = p?.unidad === 'ml' ? 0 : Number(p?.gramos_por_unidad || 5);
     return s + gpU * cant;
   }, 0);
-  const superaLimite = totalGramos > LIMITE_GRAMOS;
+  const superaLimite = totalGramos > gramosRestantes;
 
   const confirmarRetiro = async () => {
     if (!totalUnidades) return;
@@ -241,6 +258,13 @@ function ZonaSocios({ socio, onLogout }) {
     const items = Object.entries(cantidades).filter(([,c]) => c > 0);
 
     try {
+      // Verificar el cupo con datos frescos (por si pidió desde otra pestaña o dispositivo)
+      const fresco = await cargarCupo(turno);
+      if (fresco && totalGramos > Math.max(0, fresco.limite - fresco.usados)) {
+        setErrorPedido(`Ya tenés ${fresco.usados}g pedidos para ese día de entrega y el máximo es ${fresco.limite}g. Reducí la cantidad o elegí otro día.`);
+        setEnviando(false);
+        return;
+      }
       // Crear un único ticket para todo el pedido
       const ticketId = Date.now().toString() + Math.random().toString(36).slice(2);
       const resumenItems = items.map(([pid, cant]) => {
@@ -284,13 +308,19 @@ function ZonaSocios({ socio, onLogout }) {
 
       setCantidades({});
       setPedidoEnviado(true);
+      cargarCupo(turno);
       sb("rpc/pedidos_de_socio", {
         method: "POST",
         headers: { Prefer: "return=representation" },
         body: JSON.stringify({ p_socio_id: socio.id }),
       }).then(data => setPedidos(Array.isArray(data) ? data : []));
     } catch (e) {
-      setErrorPedido("No pudimos procesar tu pedido. Puede que el stock se haya agotado. Actualizá la página e intentá de nuevo.");
+      if (String(e?.message || "").includes("LIMITE_40G")) {
+        setErrorPedido("Superás el límite de 40g por día de entrega. Actualizá la página, revisá cuánto tenés pedido e intentá de nuevo.");
+        cargarCupo(turno);
+      } else {
+        setErrorPedido("No pudimos procesar tu pedido. Puede que el stock se haya agotado. Actualizá la página e intentá de nuevo.");
+      }
     }
     setEnviando(false);
   };
@@ -348,7 +378,7 @@ function ZonaSocios({ socio, onLogout }) {
                         <span style={{ fontSize: 16, fontWeight: 700, color: C.text, minWidth: 20, textAlign: "center" }}>{cant}</span>
                         {(() => {
                           const gpU = p.unidad === 'ml' ? 0 : Number(p.gramos_por_unidad || 5);
-                          const agregarSupera = gpU > 0 && (totalGramos + gpU) > LIMITE_GRAMOS;
+                          const agregarSupera = gpU > 0 && (totalGramos + gpU) > gramosRestantes;
                           const maxStock = (cantidades[p.id]||0) >= p.stock;
                           const bloqueado = maxStock || agregarSupera;
                           return <button onClick={() => setCantidades(c => ({ ...c, [p.id]: Math.min(p.stock, (c[p.id]||0)+1) }))} disabled={bloqueado} style={{ width: 32, height: 32, borderRadius: "50%", border: "none", background: bloqueado ? C.border : info.color, cursor: bloqueado ? "not-allowed" : "pointer", fontSize: 18, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}>+</button>;
@@ -360,9 +390,19 @@ function ZonaSocios({ socio, onLogout }) {
               })}
             </div>
 
-            <div style={{ background: "#FFF8E1", border: "1px solid #FFD54F", borderRadius: 10, padding: "12px 16px", marginBottom: 20, fontSize: 13, color: "#7A5900", display: "flex", alignItems: "flex-start", gap: 10 }}>
-              <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
-              <span>Por normativa, el delivery tiene un límite de <strong>40g por persona por día de entrega</strong>. Si necesitás más, coordinamos una segunda entrega la semana siguiente.</span>
+            <div style={{ background: "#FFF8E1", border: "1px solid #FFD54F", borderRadius: 10, padding: "14px 16px", marginBottom: 20, fontSize: 13, color: "#7A5900" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 12 }}>
+                <span style={{ fontSize: 16, flexShrink: 0 }}>⚠️</span>
+                <span>El límite es de <strong>{LIMITE_GRAMOS}g por persona por día de entrega</strong>, sumando todos tus pedidos de ese día. Si necesitás más, coordinamos una segunda entrega la semana siguiente.</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <label style={{ fontWeight: 600 }}>Día de entrega:</label>
+                <select value={turno} onChange={e => setTurno(e.target.value)} style={{ ...inputStyle, width: "auto", padding: "8px 12px", fontSize: 14 }}>
+                  <option value="lunes">Lunes</option>
+                  <option value="jueves">Jueves</option>
+                </select>
+                <span>{fechaEntregaTxt} · ya pedido: <strong>{cupo.usados}g</strong> · te quedan <strong>{gramosRestantes}g</strong></span>
+              </div>
             </div>
 
             {totalUnidades > 0 && !pedidoEnviado && (
@@ -370,10 +410,10 @@ function ZonaSocios({ socio, onLogout }) {
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
                   <h3 style={{ fontSize: 16, fontWeight: 700, color: C.text }}>Confirmar retiro</h3>
                   <span style={{ fontSize: 13, fontWeight: 600, color: totalGramos > 32 ? (superaLimite ? "#991B1B" : "#7A5900") : C.muted, background: totalGramos > 32 ? (superaLimite ? "#FEF2F2" : "#FFF8E1") : C.pale, borderRadius: 20, padding: "4px 12px" }}>
-                    {totalGramos}g / {LIMITE_GRAMOS}g
+                    {totalGramos}g / {gramosRestantes}g disponibles
                   </span>
                 </div>
-                {superaLimite && <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "10px 14px", color: "#991B1B", fontSize: 13, marginBottom: 16 }}>Superás el límite de 40g por entrega. Reducí la cantidad para continuar.</div>}
+                {superaLimite && <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "10px 14px", color: "#991B1B", fontSize: 13, marginBottom: 16 }}>{cupo.usados > 0 ? `Ya tenés ${cupo.usados}g pedidos para el ${fechaEntregaTxt}. ` : ""}El máximo es {LIMITE_GRAMOS}g por día de entrega. Reducí la cantidad o elegí otro día.</div>}
                 <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
                   <div>
                     <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.06em" }}>Modalidad</label>
